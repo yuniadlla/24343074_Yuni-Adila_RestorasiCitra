@@ -1,0 +1,161 @@
+# ================== IMPORT WAJIB ==================
+import numpy as np
+import cv2
+import matplotlib.pyplot as plt
+from scipy import signal
+
+# =================================================
+def praktikum_6_3():
+    print("\nPRAKTIKUM 6.3: MOTION BLUR ESTIMATION DAN DEBLURRING")
+    print("=" * 60)
+    
+    # ================== 1. CREATE IMAGE ==================
+    def create_motion_blurred_image():
+        img = np.zeros((256, 256), dtype=np.uint8)
+        
+        for i in range(0, 256, 20):
+            cv2.line(img, (i, 0), (i, 255), 150, 1)
+            cv2.line(img, (0, i), (255, i), 150, 1)
+        
+        cv2.rectangle(img, (50, 50), (100, 100), 200, -1)
+        cv2.circle(img, (180, 100), 30, 180, -1)
+        
+        cv2.putText(img, 'TEST', (120, 180),
+                    cv2.FONT_HERSHEY_SIMPLEX, 1, 220, 2)
+
+        # Motion blur
+        length = 21
+        angle = 30
+        
+        psf = np.zeros((length, length))
+        center = length // 2
+        angle_rad = np.deg2rad(angle)
+
+        x_start = int(center - (length/2) * np.cos(angle_rad))
+        y_start = int(center - (length/2) * np.sin(angle_rad))
+        x_end = int(center + (length/2) * np.cos(angle_rad))
+        y_end = int(center + (length/2) * np.sin(angle_rad))
+
+        cv2.line(psf, (x_start, y_start), (x_end, y_end), 1, 1)
+        psf = psf / np.sum(psf)
+
+        blurred = cv2.filter2D(img.astype(float), -1, psf)
+
+        noise = np.random.normal(0, 10, blurred.shape)
+        blurred = np.clip(blurred + noise, 0, 255)
+
+        return img, blurred.astype(np.uint8), psf
+
+    # ================== 2. ESTIMASI ==================
+    def estimate_motion_blur_parameters(image):
+        edges = cv2.Canny(image, 50, 150)
+
+        lines = cv2.HoughLines(edges, 1, np.pi/180, 100)
+
+        angles = []
+        if lines is not None:
+            for line in lines[:5]:
+                _, theta = line[0]
+                angles.append(np.degrees(theta))
+
+        estimated_angle = np.mean(angles) % 180 if angles else 0
+
+        autocorr = signal.correlate2d(image, image, mode='same')
+        autocorr = autocorr / np.max(autocorr)
+
+        center = autocorr.shape[0] // 2
+        profile = autocorr[center, :]
+
+        idx = np.where(profile > 0.5)[0]
+        estimated_length = (idx[-1] - idx[0]) // 2 if len(idx) > 0 else 15
+
+        return estimated_length, estimated_angle
+
+    # ================== 3. WIENER ==================
+    def motion_deblur_wiener(image, length, angle, K=0.001):
+        size = max(31, 2 * length + 1)
+        psf = np.zeros((size, size))
+        center = size // 2
+
+        angle_rad = np.deg2rad(angle)
+
+        x_start = int(center - (length/2) * np.cos(angle_rad))
+        y_start = int(center - (length/2) * np.sin(angle_rad))
+        x_end = int(center + (length/2) * np.cos(angle_rad))
+        y_end = int(center + (length/2) * np.sin(angle_rad))
+
+        cv2.line(psf, (x_start, y_start), (x_end, y_end), 1, 1)
+        psf /= np.sum(psf)
+
+        pad = size // 2
+        padded = cv2.copyMakeBorder(image, pad, pad, pad, pad, cv2.BORDER_REFLECT)
+
+        G = np.fft.fft2(padded.astype(float))
+
+        psf_pad = np.zeros_like(padded)
+        c = padded.shape[0] // 2
+        psf_pad[c-size//2:c+size//2+1, c-size//2:c+size//2+1] = psf
+        psf_pad = np.fft.ifftshift(psf_pad)
+
+        H = np.fft.fft2(psf_pad)
+        H_conj = np.conj(H)
+
+        W = H_conj / (np.abs(H)**2 + K)
+
+        F_hat = G * W
+        restored = np.abs(np.fft.ifft2(F_hat))
+
+        return np.clip(restored[pad:-pad, pad:-pad], 0, 255).astype(np.uint8)
+
+    # ================== 4. RICHARDSON LUCY ==================
+    def richardson_lucy(image, psf, iterations=20):
+        image = image.astype(np.float32)
+        estimate = image.copy()
+        psf_flip = np.flip(psf)
+
+        for _ in range(iterations):
+            conv = cv2.filter2D(estimate, -1, psf)
+            conv = np.where(conv == 0, 1e-8, conv)
+
+            ratio = image / conv
+            estimate *= cv2.filter2D(ratio, -1, psf_flip)
+
+        return np.clip(estimate, 0, 255).astype(np.uint8)
+
+    # ================== MAIN ==================
+    original, blurred, true_psf = create_motion_blurred_image()
+
+    est_len, est_ang = estimate_motion_blur_parameters(blurred)
+
+    print(f"True: Length=21, Angle=30°")
+    print(f"Estimated: Length={est_len}, Angle={est_ang:.2f}°")
+
+    wiener = motion_deblur_wiener(blurred, est_len, est_ang)
+    rl = richardson_lucy(blurred, true_psf)
+
+    # ================== VISUAL ==================
+    plt.figure(figsize=(10,5))
+
+    plt.subplot(1,3,1)
+    plt.imshow(original, cmap='gray')
+    plt.title("Original")
+    plt.axis('off')
+
+    plt.subplot(1,3,2)
+    plt.imshow(blurred, cmap='gray')
+    plt.title("Blurred")
+    plt.axis('off')
+
+    plt.subplot(1,3,3)
+    plt.imshow(wiener, cmap='gray')
+    plt.title("Wiener")
+    plt.axis('off')
+
+    plt.tight_layout()
+    plt.show()
+
+    return original, blurred, wiener
+
+
+# ================== RUN ==================
+original, blurred, result = praktikum_6_3()

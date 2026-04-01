@@ -1,0 +1,147 @@
+import cv2
+import numpy as np
+import time
+import matplotlib.pyplot as plt
+from skimage.metrics import peak_signal_noise_ratio, mean_squared_error, structural_similarity
+from skimage.restoration import richardson_lucy
+
+# =========================
+# LOAD IMAGE
+# =========================
+original = cv2.imread('61.jpg', 0)
+img_motion = cv2.imread('62.jpg', 0)
+img_gauss = cv2.imread('63.jpg', 0)
+img_sp = cv2.imread('64.jpg', 0)
+
+if original is None or img_motion is None or img_gauss is None or img_sp is None:
+    raise ValueError("❌ Gambar tidak ditemukan!")
+
+# =========================
+# SAMAKAN UKURAN
+# =========================
+def resize_all(ref, img):
+    return cv2.resize(img, (ref.shape[1], ref.shape[0]))
+
+img_motion = resize_all(original, img_motion)
+img_gauss = resize_all(original, img_gauss)
+img_sp = resize_all(original, img_sp)
+
+# =========================
+# PSF MOTION BLUR
+# =========================
+def motion_psf(length=15, angle=30):
+    psf = np.zeros((length, length))
+    center = length // 2
+    psf[center, :] = 1
+
+    M = cv2.getRotationMatrix2D((center, center), angle, 1)
+    psf = cv2.warpAffine(psf, M, (length, length))
+
+    psf = psf / psf.sum()
+    return psf
+
+psf = motion_psf()
+
+# =========================
+# FILTER
+# =========================
+def inverse_filter(img, psf):
+    img_f = np.fft.fft2(img)
+    psf_f = np.fft.fft2(psf, s=img.shape)
+    result = img_f / (psf_f + 1e-3)
+    result = np.fft.ifft2(result)
+    return np.clip(np.abs(result), 0, 255).astype(np.uint8)
+
+def wiener_filter(img, psf, K=0.01):
+    img_f = np.fft.fft2(img)
+    psf_f = np.fft.fft2(psf, s=img.shape)
+    psf_conj = np.conj(psf_f)
+    result = (psf_conj / (np.abs(psf_f)**2 + K)) * img_f
+    result = np.fft.ifft2(result)
+    return np.clip(np.abs(result), 0, 255).astype(np.uint8)
+
+def lucy_restoration(img, psf, iterasi=10):
+    img_norm = img / 255.0
+    result = richardson_lucy(img_norm, psf, num_iter=iterasi)
+    return np.clip(result * 255, 0, 255).astype(np.uint8)
+
+# =========================
+# EVALUASI
+# =========================
+def evaluate(original, restored):
+    mse = mean_squared_error(original, restored)
+    psnr = peak_signal_noise_ratio(original, restored)
+    ssim = structural_similarity(original, restored)
+    return mse, psnr, ssim
+
+# =========================
+# PROSES + VISUALISASI
+# =========================
+images = [img_motion, img_gauss, img_sp]
+names = ["Motion Blur", "Gaussian + Blur", "SaltPepper + Blur"]
+
+for img, name in zip(images, names):
+    print(f"\n=== {name} ===")
+
+    # Proses
+    t0 = time.time()
+    inv = inverse_filter(img, psf)
+    t_inv = time.time() - t0
+
+    t0 = time.time()
+    wnr = wiener_filter(img, psf)
+    t_wnr = time.time() - t0
+
+    t0 = time.time()
+    lucy = lucy_restoration(img, psf, iterasi=10)
+    t_lucy = time.time() - t0
+
+    # Evaluasi
+    mse_i, psnr_i, ssim_i = evaluate(original, inv)
+    mse_w, psnr_w, ssim_w = evaluate(original, wnr)
+    mse_l, psnr_l, ssim_l = evaluate(original, lucy)
+
+    print("Inverse  : MSE=%.2f PSNR=%.2f SSIM=%.4f Time=%.4f" % (mse_i, psnr_i, ssim_i, t_inv))
+    print("Wiener   : MSE=%.2f PSNR=%.2f SSIM=%.4f Time=%.4f" % (mse_w, psnr_w, ssim_w, t_wnr))
+    print("Lucy     : MSE=%.2f PSNR=%.2f SSIM=%.4f Time=%.4f" % (mse_l, psnr_l, ssim_l, t_lucy))
+
+    # =========================
+    # SIMPAN HASIL
+    # =========================
+    cv2.imwrite(f"hasil_{name}_inverse.jpg", inv)
+    cv2.imwrite(f"hasil_{name}_wiener.jpg", wnr)
+    cv2.imwrite(f"hasil_{name}_lucy.jpg", lucy)
+
+    # =========================
+    # TAMPILKAN GAMBAR
+    # =========================
+    plt.figure(figsize=(10,6))
+
+    plt.subplot(2,3,1)
+    plt.imshow(original, cmap='gray')
+    plt.title("Original")
+    plt.axis('off')
+
+    plt.subplot(2,3,2)
+    plt.imshow(img, cmap='gray')
+    plt.title("Blurred")
+    plt.axis('off')
+
+    plt.subplot(2,3,3)
+    plt.imshow(inv, cmap='gray')
+    plt.title("Inverse")
+    plt.axis('off')
+
+    plt.subplot(2,3,4)
+    plt.imshow(wnr, cmap='gray')
+    plt.title("Wiener")
+    plt.axis('off')
+
+    plt.subplot(2,3,5)
+    plt.imshow(lucy, cmap='gray')
+    plt.title("Lucy")
+    plt.axis('off')
+
+    plt.suptitle(name)
+    plt.tight_layout()
+    plt.show()
